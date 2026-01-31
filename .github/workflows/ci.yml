@@ -1,0 +1,118 @@
+name: CI - Selenide Negative Tests (FinalSurge)
+
+on:
+  push:
+    branches: [ main, develop, feature/** ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: "UI tests on ${{ matrix.browser }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [ chrome, firefox ]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 17 (with Maven cache)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+
+      # (Опционально) установить браузеры явно.
+      # Как правило, на ubuntu-latest уже предустановлены современный Chrome/Firefox.
+      # Если нужна фиксация версий — добавьте apt-get установку.
+
+      - name: Build & Test (headless=${{ matrix.browser }})
+        run: |
+          mvn -B -DskipTests=false \
+              -Dselenide.browser=${{ matrix.browser }} \
+              -Dheadless=true \
+              clean test
+
+      - name: Generate Allure HTML report (optional)
+        if: always()
+        run: |
+          # Сгенерирует HTML из target/allure-results в target/site/allure-maven
+          mvn -B -DskipTests -q allure:report || true
+
+      - name: Upload Surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-${{ matrix.browser }}
+          path: target/surefire-reports
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Allure raw results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-results-${{ matrix.browser }}
+          path: target/allure-results
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Allure HTML (optional)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-report-${{ matrix.browser }}
+          path: target/site/allure-maven-plugin
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish-pages:
+    name: "Publish Allure report to GitHub Pages (from Chrome run)"
+    needs: [ test ]                # ждать завершения матрицы
+    if: always()                   # публиковать даже при частичных падениях
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+
+      - name: Download Chrome allure results
+        uses: actions/download-artifact@v4
+        with:
+          name: allure-results-chrome
+          path: target/allure-results
+
+      - name: Generate Allure HTML
+        run: mvn -B -DskipTests -q allure:report
+
+      - name: Upload pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/site/allure-maven-plugin
+
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4
